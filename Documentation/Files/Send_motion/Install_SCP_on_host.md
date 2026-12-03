@@ -15,9 +15,9 @@ sudo systemctl enable --now ssh
 From the teacher host, verify that the destination directory exists and that `biorob` can write to it.
 
 ```bash
-motion_dir=/home/biorob/Desktop/UR5e_social_robotics/install/social_robot_behaviors/share/social_robot_behaviors/motions
+motion_dir=/home/student/Desktop/UR5e_social_robotics/install/social_robot_behaviors/share/social_robot_behaviors/motions
 ls -ld "$motion_dir"
-sudo -u biorob test -w "$motion_dir" && echo "Destination is writable"
+sudo -u student test -w "$motion_dir" && echo "Destination is writable"
 ```
 
 The destination is under the workspace's `install/` directory. If it is missing, build and install `social_robot_behaviors` in the teacher workspace first. If the directory exists but `biorob` cannot write to it, set its owner on the teacher host.
