@@ -1,5 +1,55 @@
 # Face and Voice HRI Demo with ROS 2
 
+## Architecture: local gesture-control variant
+
+The separate gesture-control variant is described at the end of this guide.
+All components run on the teacher PC. The existing Sequence Server demo and
+its instructions remain below; the new variant still needs ROS 2 validation.
+
+```text
+Teacher PC: camera, microphone, HRI and robot control
+
+Orbbec camera -> face_verification_node (authorisation once per session)
+                                      |
+Microphone -> voice_node              | authorisation gate
+              | /voice/text           |
+              v                       v
+        voice_interpreter_node -> /social_behavior/request
+        "robot my gesture"             |
+        -> "my_gesture"                v
+                          face_verification_node
+                                      | /social_behavior
+                                      v
+                       gesture_manager_node (social_robot_behaviors)
+                                      | starts a local process
+                                      v
+                         ur5e_gesture_control: ur5e_gesture
+                         reads my_gesture.yaml steps
+                                      |
+                         moveJ / moveL / planned
+                                      |
+                                      v
+                        MoveIt 2 -> robot controllers
+                                      |
+                             UR5e or fake hardware
+
+Gesture process exits -> gesture manager -> /social_behavior/result -> face node
+```
+
+The HRI nodes belong to `social_robot_hri`. Its new
+`face_voice_gesture_hri.launch.py` starts the demo. The local gesture manager
+uses the configured YAML path and starts the gesture runner for each request;
+no student PC or new ROS service is required. The YAML format must match
+`ur5e_gesture_control`. With `execute:=false`, the runner plans but does not
+execute; fake hardware with execution enabled is a separate test.
+
+Compared with the current architecture below, the voice and face gate and the
+Behavior Manager is replaced **only in the new variant** by the local gesture
+manager and runner; MoveIt and the robot driver remain downstream. The result
+topic contains the behavior name, not success/failure; check the process status
+in the logs. Voice `stop` does not cancel motion or shut down this variant.
+Use the robot's physical safety controls for immediate stopping.
+
 ## Objective
 
 Execute a social motion using face verification and voice control:
@@ -58,32 +108,36 @@ Place the authorised user’s photo in `Documentation/Files/Camera&Microphone` a
 ~/UR5e_social_robotics/Documentation/Files/Camera&Microphone/Manel.png
 ```
 
-## 1. Prepare every terminal
+## 1. Prepare Teacher PC container
 
-In one Teacher container terminal, build the HRI package with the virtual environment's Python:
+In one Host terminal, launch the custom ROS2 Humble Container:
+```bash
+xhost +local:root
+chmod +x entrypoint_pc.sh
+docker compose up -d
+```
+
+In Teacher container terminal, build the repository with the virtual environment's Python:
 
 ```bash
-cd /root/UR5e_social_robotics
-source /opt/ros/humble/setup.bash
-.venv-humble/bin/python -m colcon build --packages-select social_robot_hri social_robot_behaviors
-head -n 1 install/social_robot_hri/lib/social_robot_hri/{voice_node,face_verification_node}
+.venv-humble/bin/python -m colcon build
 ```
 
 Both executable headers should point to `/root/UR5e_social_robotics/.venv-humble/bin/python`. Activating the virtual environment alone does not change the interpreter recorded in previously built executables.
 
-Then run this in every Teacher container terminal:
-
+Open the `.bashrc` file and copy these lines at the end:
 ```bash
-cd /root/UR5e_social_robotics
+# ROS 2 Humble
 source /opt/ros/humble/setup.bash
-source .venv-humble/bin/activate
-source install/setup.bash
-```
+source /usr/share/colcon_argcomplete/hook/colcon-argcomplete.bash
 
-Verify that every terminal uses the same domain:
+# Project workspace
+source /root/UR5e_social_robotics/install/setup.bash
 
-```bash
-echo "$ROS_DOMAIN_ID"
+# Python virtual environment for ROS HRI and YOLO
+source /root/UR5e_social_robotics/.venv-humble/bin/activate
+
+cd /root/UR5e_social_robotics
 ```
 
 ### Start the Orbbec Gemini 2
@@ -136,28 +190,32 @@ Teacher terminal 4:
 ros2 launch social_robot_behaviors social_behavior.launch.py
 ```
 
-Teacher terminal 5:
-
-```bash
-ros2 topic echo /social_behavior
-```
-
-Before starting the HRI launch, run `ros2 topic info /social_behavior/result`
-in a prepared terminal and verify that `Publisher count` is `1`. If it is
-`0`, restart the Behavior Manager after sourcing `install/setup.bash`.
-
 ### Check the microphone
 
-In Teacher terminal 6, from the repository root, list the microphones and
-test the Jabra. Replace `6` with the index shown next to `Jabra SPEAK 510 USB`.
-
+To properly install the `Jabra SPEAK 510 USB` microphone, open a new terminal and install:
 ```bash
-python "Documentation/Files/Camera&Microphone/voice_transcription_node.py" --list-mics
-python "Documentation/Files/Camera&Microphone/voice_transcription_node.py" --mic 6
+apt update
+apt install -y alsa-utils
+```
+To identify the `speaker_device`, type:
+```bash
+aplay -l
 ```
 
-At `Listening...`, say **robot give me five** and check the `Transcription:`
-line. Press Ctrl+C to release the microphone, then launch the demo in the same
+To identify the `microphone_index`:
+- list the microphones
+```bash
+python "Documentation/Files/Camera&Microphone/voice_transcription_node.py" --list-mics
+```
+- test the Jabra microphone. 
+
+```bash
+python "Documentation/Files/Camera&Microphone/voice_transcription_node.py" --mic 6
+```
+- Replace `6` with the index shown next to `Jabra SPEAK 510 USB`.
+- At `Listening...`, say **robot give me five** and check the `Transcription:`
+line. 
+- Press Ctrl+C to release the microphone, then launch the demo in the same
 terminal. The default index is `6`. Use the index you just tested if it differs.
 
 ```bash
@@ -292,3 +350,67 @@ Wait until one motion finishes before saying the next command. Stop the experime
 This demo can be extended with AI-based gesture identification using YOLO Pose and a 3D camera. A person could offer a hand instead of speaking.
 
 The next guide, [Gesture HRI with YOLO Pose and a 3D Camera](5_Gesture_HRI_with_YOLO_Pose_and_3D_Camera.md), describes the current experimental design and launch commands. The complete gesture nodes are not finished or validated yet.
+
+## Separate demo: face and voice with `ur5e_gesture_control`
+
+This is an experimental alternative to the Sequence Server demo above. Run it
+in a prepared ROS 2 Humble environment, initially with fake hardware. Do not
+run the two demos, two robot drivers, or two gesture managers at the same time.
+The Construct must provide ROS 2, the UR driver and MoveIt packages, the HRI
+Python dependencies, and access to a camera, microphone, audio and graphical
+display. If remote camera/audio access is unavailable, the full face/voice
+interaction cannot be tested there without configuring those devices.
+
+1. Build the workspace using the same virtual environment as the existing demo:
+
+   ```bash
+   cd ~/UR5e_social_robotics
+   source /opt/ros/humble/setup.bash
+   source .venv-humble/bin/activate
+   .venv-humble/bin/python /usr/bin/colcon build
+   source install/setup.bash
+   ```
+
+2. Put the authorised person's photo in `Documentation/Files/Camera&Microphone/`.
+   Prepare a gesture YAML in the format of
+   `src/ur5e_gesture_control/motions/handshake_moveit.yaml`. The path supplied
+   below is an example; it can be any existing absolute YAML path on the teacher
+   PC. Review it before running. The example uses the `table` frame.
+
+3. Start the complete launch in a terminal (adjust the user and microphone):
+
+   ```bash
+   ros2 launch social_robot_hri face_voice_gesture_hri.launch.py \
+     authorised_user:=Manel.png \
+     gesture_file:="$HOME/UR5e_social_robotics/src/ur5e_gesture_control/motions/handshake_moveit.yaml" \
+     use_fake_hardware:=true execute:=false \
+     activation_word:=robot microphone_index:=-1
+   ```
+
+   The launch starts Orbbec, the UR driver, MoveIt/RViz, the HRI nodes and the
+   gesture manager. Wait for the driver and MoveIt to become ready, then verify
+   the face and say **robot my gesture**. With `execute:=false` it previews
+   planning without moving the simulated robot. Check the terminal for the
+   gesture process exit status: zero means success; nonzero means an error.
+   The spoken listening prompt alone does not distinguish success from failure.
+
+4. Stop the launch with Ctrl+C. When the preview is satisfactory, repeat the
+   command with `execute:=true` and `use_fake_hardware:=true` to execute on the
+   fake robot in RViz. This computes a new plan. Check each step and the final
+   process status. `moveJ` is not collision checked. The default table transform
+   is not a collision object; consult the gesture-control README for scenes.
+
+The default camera topic is `/camera/color/image_raw`. If the camera driver is
+already running, set `start_camera:=false`; alternatively set
+`start_camera:=false image_topic:='' camera_index:=0` for a local OpenCV camera.
+Use `speaker_device`, `speech_voice`, and `microphone_index` for the local audio
+configuration. Set `publish_table_tf:=false` if another node publishes that TF.
+Change `gesture_file` and `authorised_user` for the next turn after stopping the
+launch. The face is verified only once per launch.
+
+Only `my gesture` is supported by this gesture manager. `robot stop` does not
+cancel a trajectory or close the launch. Ctrl+C ends the launch and requests the
+gesture process to stop, but is not a guaranteed immediate robot stop; use the
+physical robot safety controls for that. Cancellation and remote student
+clients are future work. This new integration has not yet been validated in
+The Construct or on the real robot.

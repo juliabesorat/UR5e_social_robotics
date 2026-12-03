@@ -71,6 +71,10 @@ class VoiceInterpreterNode(Node):
                 return None
             text = text[len(activation_word):].strip()
 
+        text = text.strip(' \t,.:;!?')
+        if text == 'my gesture':
+            return 'my_gesture'
+
         if 'init' in text or 'home' in text:
             return 'init'
 
